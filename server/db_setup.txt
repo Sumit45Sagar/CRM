@@ -1,0 +1,1041 @@
+IF DB_ID('BluethinkCRM') IS NOT NULL
+BEGIN
+    ALTER DATABASE BluethinkCRM SET SINGLE_USER WITH ROLLBACK IMMEDIATE;
+    DROP DATABASE BluethinkCRM;
+END
+GO
+
+CREATE DATABASE BluethinkCRM;
+GO
+USE BluethinkCRM;
+GO
+
+CREATE TABLE BaseEntity (
+    id UNIQUEIDENTIFIER PRIMARY KEY DEFAULT NEWID(),
+    created_on DATETIME2 NOT NULL DEFAULT SYSUTCDATETIME(),
+    created_by UNIQUEIDENTIFIER NOT NULL,
+    modified_on DATETIME2 NOT NULL DEFAULT SYSUTCDATETIME(),
+    modified_by UNIQUEIDENTIFIER NOT NULL,
+    owner_id UNIQUEIDENTIFIER NOT NULL,
+    state_code TINYINT NOT NULL DEFAULT 0 CHECK (state_code IN (0,1)),
+    status_code INT NOT NULL DEFAULT 1,
+    version_number BIGINT NOT NULL DEFAULT 1,
+    owning_business_unit UNIQUEIDENTIFIER NOT NULL,
+    is_deleted BIT DEFAULT 0,
+    deleted_on DATETIME2,
+    deleted_by UNIQUEIDENTIFIER,
+    tenant_id UNIQUEIDENTIFIER NOT NULL,
+    shard_id INT NOT NULL
+);
+GO
+
+CREATE TABLE OptionSet (
+    id UNIQUEIDENTIFIER PRIMARY KEY DEFAULT NEWID(),
+    name NVARCHAR(100) UNIQUE NOT NULL,
+    display_name NVARCHAR(200),
+    is_global BIT NOT NULL DEFAULT 1
+);
+
+CREATE TABLE OptionSetValue (
+    id UNIQUEIDENTIFIER PRIMARY KEY DEFAULT NEWID(),
+    option_set_id UNIQUEIDENTIFIER NOT NULL,
+    value INT NOT NULL,
+    label NVARCHAR(200),
+    display_order INT DEFAULT 0,
+    is_default BIT DEFAULT 0,
+    CONSTRAINT UQ_Option UNIQUE(option_set_id, value),
+    FOREIGN KEY (option_set_id) REFERENCES OptionSet(id) ON DELETE CASCADE
+);
+GO
+
+
+CREATE TABLE Organization (
+    id UNIQUEIDENTIFIER PRIMARY KEY,
+    tenant_id UNIQUEIDENTIFIER NOT NULL,
+    name NVARCHAR(255) NOT NULL,
+    website NVARCHAR(500),
+    annual_revenue DECIMAL(18,2),
+    city NVARCHAR(100),
+    country NVARCHAR(100),
+    FOREIGN KEY (id) REFERENCES BaseEntity(id) ON DELETE CASCADE
+);
+
+CREATE TABLE Contact (
+    id UNIQUEIDENTIFIER PRIMARY KEY,
+    tenant_id UNIQUEIDENTIFIER NOT NULL,
+    first_name NVARCHAR(100),
+    last_name NVARCHAR(100),
+    email NVARCHAR(255),
+    FOREIGN KEY (id) REFERENCES BaseEntity(id) ON DELETE CASCADE
+);
+GO
+
+CREATE TABLE SystemUser (
+    id UNIQUEIDENTIFIER PRIMARY KEY,
+    username NVARCHAR(100) UNIQUE,
+    full_name NVARCHAR(255),
+    email NVARCHAR(255),
+    FOREIGN KEY (id) REFERENCES BaseEntity(id)
+);
+
+CREATE TABLE Role (
+    id UNIQUEIDENTIFIER PRIMARY KEY DEFAULT NEWID(),
+    name NVARCHAR(100) UNIQUE
+);
+
+CREATE TABLE Privilege (
+    id UNIQUEIDENTIFIER PRIMARY KEY DEFAULT NEWID(),
+    name NVARCHAR(100) UNIQUE,
+    access_level INT NOT NULL
+);
+
+CREATE TABLE RolePrivilege (
+    role_id UNIQUEIDENTIFIER,
+    privilege_id UNIQUEIDENTIFIER,
+    PRIMARY KEY (role_id, privilege_id),
+    FOREIGN KEY (role_id) REFERENCES Role(id) ON DELETE CASCADE,
+    FOREIGN KEY (privilege_id) REFERENCES Privilege(id) ON DELETE CASCADE
+);
+
+CREATE TABLE SystemUserRole (
+    system_user_id UNIQUEIDENTIFIER,
+    role_id UNIQUEIDENTIFIER,
+    PRIMARY KEY (system_user_id, role_id),
+    FOREIGN KEY (system_user_id) REFERENCES SystemUser(id),
+    FOREIGN KEY (role_id) REFERENCES Role(id)
+);
+GO
+
+CREATE TABLE EntityMetadata (
+    entity_id UNIQUEIDENTIFIER PRIMARY KEY DEFAULT NEWID(),
+    logical_name NVARCHAR(100) UNIQUE NOT NULL,
+    schema_name NVARCHAR(100) NOT NULL,
+    primary_name_attribute NVARCHAR(100) NOT NULL,
+    is_auditing_enabled BIT DEFAULT 1,
+    is_security_enabled BIT DEFAULT 1
+);
+
+CREATE TABLE AttributeMetadata (
+    attribute_id UNIQUEIDENTIFIER PRIMARY KEY DEFAULT NEWID(),
+    entity_logical_name NVARCHAR(100),
+    logical_name NVARCHAR(100),
+    data_type NVARCHAR(50),
+    is_required BIT DEFAULT 0,
+    is_searchable BIT DEFAULT 0,
+    is_primary_name BIT DEFAULT 0,
+    calculation_expression NVARCHAR(MAX),
+    calculation_type NVARCHAR(20),
+    CONSTRAINT UQ_Attribute UNIQUE(entity_logical_name, logical_name)
+);
+GO
+
+
+
+
+
+CREATE TABLE AuditLog (
+    id UNIQUEIDENTIFIER PRIMARY KEY DEFAULT NEWID(),
+    entity_name NVARCHAR(100),
+    record_id UNIQUEIDENTIFIER,
+    action NVARCHAR(50),
+    changed_by UNIQUEIDENTIFIER,
+    changed_on DATETIME2 DEFAULT SYSUTCDATETIME()
+);
+
+CREATE TABLE AuditDetail (
+    audit_detail_id UNIQUEIDENTIFIER PRIMARY KEY DEFAULT NEWID(),
+    audit_id UNIQUEIDENTIFIER,
+    attribute_logical_name NVARCHAR(100),
+    old_value NVARCHAR(MAX),
+    new_value NVARCHAR(MAX),
+    FOREIGN KEY (audit_id) REFERENCES AuditLog(id) ON DELETE CASCADE
+);
+GO
+
+CREATE PROCEDURE sp_check_update_permission
+    @user_id UNIQUEIDENTIFIER,
+    @entity NVARCHAR(100)
+AS
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1
+        FROM SystemUserRole ur
+        JOIN RolePrivilege rp ON ur.role_id = rp.role_id
+        JOIN Privilege p ON p.id = rp.privilege_id
+        WHERE ur.system_user_id = @user_id
+          AND p.name = CONCAT('prvWrite', @entity)
+    )
+    BEGIN
+        THROW 50000, 'User does not have update permission', 1;
+    END
+END;
+GO
+
+
+CREATE TABLE CustomerTicket (
+    id UNIQUEIDENTIFIER PRIMARY KEY,
+    tenant_id UNIQUEIDENTIFIER NOT NULL,
+
+    ticket_number NVARCHAR(50) NOT NULL,
+    title NVARCHAR(255) NOT NULL,
+    description NVARCHAR(MAX),
+
+    priority INT NOT NULL,
+    status INT NOT NULL,
+
+    customer_email NVARCHAR(255),
+    assigned_to UNIQUEIDENTIFIER,
+
+    FOREIGN KEY (id) REFERENCES BaseEntity(id) ON DELETE CASCADE
+);
+GO
+
+
+
+INSERT INTO EntityMetadata (
+    logical_name,
+    schema_name,
+    primary_name_attribute,
+    is_auditing_enabled,
+    is_security_enabled
+)
+VALUES (
+    'customerticket',
+    'CustomerTicket',
+    'title',
+    1,
+    1
+);
+GO
+
+
+
+INSERT INTO AttributeMetadata (
+    entity_logical_name,
+    logical_name,
+    data_type,
+    is_required,
+    is_searchable,
+    is_primary_name
+)
+VALUES
+-- Primary name
+('customerticket', 'title', 'nvarchar', 1, 1, 1),
+
+-- Ticket number
+('customerticket', 'ticket_number', 'nvarchar', 1, 1, 0),
+
+-- Description
+('customerticket', 'description', 'nvarchar(max)', 0, 1, 0),
+
+-- Priority (OptionSet)
+('customerticket', 'priority', 'optionset', 1, 1, 0),
+
+-- Status (OptionSet)
+('customerticket', 'status', 'optionset', 1, 1, 0),
+
+-- Customer email
+('customerticket', 'customer_email', 'nvarchar', 0, 1, 0),
+
+-- Assigned user
+('customerticket', 'assigned_to', 'lookup:SystemUser', 0, 0, 0);
+GO
+
+
+
+INSERT INTO OptionSet (name, display_name, is_global)
+VALUES ('ticket_priority', 'Ticket Priority', 1);
+
+DECLARE @PrioritySet UNIQUEIDENTIFIER =
+(
+    SELECT id FROM OptionSet WHERE name = 'ticket_priority'
+);
+
+INSERT INTO OptionSetValue (option_set_id, value, label, display_order)
+VALUES
+(@PrioritySet, 1, 'Low', 1),
+(@PrioritySet, 2, 'Medium', 2),
+(@PrioritySet, 3, 'High', 3),
+(@PrioritySet, 4, 'Critical', 4);
+GO
+
+
+INSERT INTO OptionSet (name, display_name, is_global)
+VALUES ('ticket_status', 'Ticket Status', 1);
+
+DECLARE @StatusSet UNIQUEIDENTIFIER =
+(
+    SELECT id FROM OptionSet WHERE name = 'ticket_status'
+);
+
+INSERT INTO OptionSetValue (option_set_id, value, label, display_order)
+VALUES
+(@StatusSet, 1, 'New', 1),
+(@StatusSet, 2, 'In Progress', 2),
+(@StatusSet, 3, 'Resolved', 3),
+(@StatusSet, 4, 'Closed', 4);
+GO
+
+
+DECLARE @TicketId UNIQUEIDENTIFIER = NEWID();
+DECLARE @Admin UNIQUEIDENTIFIER = '00000000-0000-0000-0000-000000000001';
+DECLARE @Tenant UNIQUEIDENTIFIER = '11111111-1111-1111-1111-111111111111';
+
+INSERT INTO BaseEntity (
+    id,
+    created_by,
+    modified_by,
+    owner_id,
+    owning_business_unit,
+    tenant_id,
+    shard_id
+)
+VALUES (
+    @TicketId,
+    @Admin,
+    @Admin,
+    @Admin,
+    @Admin,
+    @Tenant,
+    1
+);
+
+
+
+
+
+IF OBJECT_ID('dbo.CreateCustomerTicket', 'P') IS NOT NULL
+    DROP PROCEDURE dbo.CreateCustomerTicket;
+GO
+
+CREATE OR ALTER PROCEDURE dbo.CreateCustomerTicket
+(
+    @TicketId UNIQUEIDENTIFIER,
+    @Tenant UNIQUEIDENTIFIER,
+    @Admin UNIQUEIDENTIFIER
+)
+AS
+BEGIN
+    SET NOCOUNT ON;
+
+    INSERT INTO CustomerTicket (
+        id,
+        tenant_id,
+        ticket_number,
+        title,
+        description,
+        priority,
+        status,
+        customer_email,
+        assigned_to
+    )
+    VALUES (
+        @TicketId,
+        @Tenant,
+        'TCK-1001',
+        'Unable to login',
+        'Customer cannot login after password reset',
+        3,
+        1,
+        'user@example.com',
+        @Admin
+    );
+END;
+GO
+
+
+
+
+SELECT * FROM EntityMetadata;
+
+SELECT *
+FROM AttributeMetadata
+WHERE entity_logical_name = 'customerticket';
+
+
+/* Created by GitHub Copilot in SSMS - review carefully before executing */
+-- Add indexes, views, custom entity, physical columns from metadata, and sample data (idempotent)
+
+-- 1) Create custom entity table (1:1 with BaseEntity) if missing
+IF OBJECT_ID(N'dbo.CustomEntity', 'U') IS NULL
+BEGIN
+    CREATE TABLE dbo.CustomEntity (
+        id UNIQUEIDENTIFIER NOT NULL PRIMARY KEY,
+        custom_name NVARCHAR(200) NULL,
+        custom_status INT NULL,
+        FOREIGN KEY (id) REFERENCES dbo.BaseEntity(id) ON DELETE CASCADE
+    );
+END;
+
+-- 2) Recommended nonclustered indexes (idempotent)
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'IX_BaseEntity_TenantId' AND object_id = OBJECT_ID(N'dbo.BaseEntity'))
+    CREATE NONCLUSTERED INDEX IX_BaseEntity_TenantId ON dbo.BaseEntity(tenant_id);
+
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'IX_BaseEntity_OwnerId' AND object_id = OBJECT_ID(N'dbo.BaseEntity'))
+    CREATE NONCLUSTERED INDEX IX_BaseEntity_OwnerId ON dbo.BaseEntity(owner_id);
+
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'IX_BaseEntity_IsDeleted_CreatedOn' AND object_id = OBJECT_ID(N'dbo.BaseEntity'))
+    CREATE NONCLUSTERED INDEX IX_BaseEntity_IsDeleted_CreatedOn ON dbo.BaseEntity(is_deleted, created_on);
+
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'IX_AuditLog_Entity_Record_ChangedOn' AND object_id = OBJECT_ID(N'dbo.AuditLog'))
+    CREATE NONCLUSTERED INDEX IX_AuditLog_Entity_Record_ChangedOn ON dbo.AuditLog(entity_name, record_id, changed_on);
+
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'IX_AuditDetail_AuditId' AND object_id = OBJECT_ID(N'dbo.AuditDetail'))
+    CREATE NONCLUSTERED INDEX IX_AuditDetail_AuditId ON dbo.AuditDetail(audit_id);
+
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'IX_OptionSetValue_OptionSetId' AND object_id = OBJECT_ID(N'dbo.OptionSetValue'))
+    CREATE NONCLUSTERED INDEX IX_OptionSetValue_OptionSetId ON dbo.OptionSetValue(option_set_id);
+
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'IX_OptionSetValue_Value' AND object_id = OBJECT_ID(N'dbo.OptionSetValue'))
+    CREATE NONCLUSTERED INDEX IX_OptionSetValue_Value ON dbo.OptionSetValue([value]);
+
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'IX_SystemUserRole_RoleId' AND object_id = OBJECT_ID(N'dbo.SystemUserRole'))
+    CREATE NONCLUSTERED INDEX IX_SystemUserRole_RoleId ON dbo.SystemUserRole(role_id);
+
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'IX_RolePrivilege_PrivilegeId' AND object_id = OBJECT_ID(N'dbo.RolePrivilege'))
+    CREATE NONCLUSTERED INDEX IX_RolePrivilege_PrivilegeId ON dbo.RolePrivilege(privilege_id);
+
+-- 3) Create or alter views using sp_executesql so DDL runs as its own batch
+DECLARE @vsql NVARCHAR(MAX);
+SET @vsql = N'CREATE OR ALTER VIEW dbo.vw_ContactDetails AS
+SELECT be.id AS base_id, be.tenant_id, be.created_on, be.modified_on, c.first_name, c.last_name, c.email
+FROM dbo.BaseEntity AS be
+INNER JOIN dbo.Contact AS c ON c.id = be.id
+WHERE be.is_deleted = 0';
+EXEC sp_executesql @vsql;
+
+SET @vsql = N'CREATE OR ALTER VIEW dbo.vw_SystemUserRoles AS
+SELECT ur.system_user_id, su.username, ur.role_id, r.name AS role_name
+FROM dbo.SystemUserRole AS ur
+INNER JOIN dbo.SystemUser AS su ON su.id = ur.system_user_id
+INNER JOIN dbo.Role AS r ON r.id = ur.role_id';
+EXEC sp_executesql @vsql;
+
+SET @vsql = N'CREATE OR ALTER VIEW dbo.vw_OptionSetValues AS
+SELECT osv.id AS option_value_id, os.id AS option_set_id, os.name AS option_set_name, osv.[value], osv.label, osv.is_default, osv.display_order
+FROM dbo.OptionSetValue AS osv
+INNER JOIN dbo.OptionSet AS os ON os.id = osv.option_set_id';
+EXEC sp_executesql @vsql;
+
+-- 4) Register entity and attribute metadata for customentity (idempotent)
+IF NOT EXISTS (SELECT 1 FROM dbo.EntityMetadata WHERE logical_name = N'customentity')
+BEGIN
+    INSERT INTO dbo.EntityMetadata (entity_id, logical_name, schema_name, primary_name_attribute)
+    VALUES (NEWID(), N'customentity', N'dbo', N'custom_name');
+END;
+
+IF NOT EXISTS (SELECT 1 FROM dbo.AttributeMetadata WHERE entity_logical_name = N'customentity' AND logical_name = N'custom_name')
+BEGIN
+    INSERT INTO dbo.AttributeMetadata (attribute_id, entity_logical_name, logical_name, data_type, is_required, is_primary_name)
+    VALUES (NEWID(), N'customentity', N'custom_name', N'string', 0, 1);
+END;
+
+IF NOT EXISTS (SELECT 1 FROM dbo.AttributeMetadata WHERE entity_logical_name = N'customentity' AND logical_name = N'custom_status')
+BEGIN
+    INSERT INTO dbo.AttributeMetadata (attribute_id, entity_logical_name, logical_name, data_type, is_required)
+    VALUES (NEWID(), N'customentity', N'custom_status', N'int', 0);
+END;
+
+-- 5) Add physical columns to dbo.CustomEntity for attributes in AttributeMetadata (idempotent)
+DECLARE @attr_name NVARCHAR(100), @dtype NVARCHAR(50), @isreq BIT, @colType NVARCHAR(200), @dynsql NVARCHAR(MAX);
+DECLARE attr_cursor CURSOR LOCAL FAST_FORWARD FOR
+SELECT logical_name, data_type, ISNULL(is_required, 0)
+FROM dbo.AttributeMetadata
+WHERE entity_logical_name = N'customentity';
+
+OPEN attr_cursor;
+FETCH NEXT FROM attr_cursor INTO @attr_name, @dtype, @isreq;
+WHILE @@FETCH_STATUS = 0
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM sys.columns c
+        WHERE c.object_id = OBJECT_ID(N'dbo.CustomEntity') AND c.name = @attr_name
+    )
+    BEGIN
+        IF @dtype = N'string'
+            SET @colType = N'NVARCHAR(200)';
+        ELSE IF @dtype = N'int'
+            SET @colType = N'INT';
+        ELSE IF @dtype = N'decimal'
+            SET @colType = N'DECIMAL(18,2)';
+        ELSE IF @dtype = N'boolean'
+            SET @colType = N'BIT';
+        ELSE IF @dtype = N'date'
+            SET @colType = N'DATE';
+        ELSE IF @dtype = N'datetime'
+            SET @colType = N'DATETIME2';
+        ELSE IF @dtype = N'guid'
+            SET @colType = N'UNIQUEIDENTIFIER';
+        ELSE
+            SET @colType = N'NVARCHAR(200)';
+
+        SET @dynsql = N'ALTER TABLE dbo.CustomEntity ADD ' + QUOTENAME(@attr_name) + N' ' + @colType + N' NULL';
+        EXEC sp_executesql @dynsql;
+    END;
+
+    FETCH NEXT FROM attr_cursor INTO @attr_name, @dtype, @isreq;
+END;
+
+CLOSE attr_cursor;
+DEALLOCATE attr_cursor;
+
+-- 6) Insert sample OptionSet and OptionSetValue entries (idempotent)
+DECLARE @leadOptionSetId UNIQUEIDENTIFIER = (SELECT id FROM dbo.OptionSet WHERE name = N'leadsource');
+IF @leadOptionSetId IS NULL
+BEGIN
+    SET @leadOptionSetId = NEWID();
+    INSERT INTO dbo.OptionSet (id, name, display_name, is_global) VALUES (@leadOptionSetId, N'leadsource', N'Lead Source', 1);
+END;
+
+IF NOT EXISTS (SELECT 1 FROM dbo.OptionSetValue WHERE option_set_id = @leadOptionSetId AND [value] = 1)
+    INSERT INTO dbo.OptionSetValue (id, option_set_id, [value], label, display_order, is_default)
+    VALUES (NEWID(), @leadOptionSetId, 1, N'Web', 1, 0);
+
+IF NOT EXISTS (SELECT 1 FROM dbo.OptionSetValue WHERE option_set_id = @leadOptionSetId AND [value] = 2)
+    INSERT INTO dbo.OptionSetValue (id, option_set_id, [value], label, display_order, is_default)
+    VALUES (NEWID(), @leadOptionSetId, 2, N'Referral', 2, 0);
+
+-- 7) Insert sample BaseEntity + CustomEntity row (idempotent)
+DECLARE @beId UNIQUEIDENTIFIER = NEWID();
+INSERT INTO dbo.BaseEntity (id, created_by, modified_by, owner_id, owning_business_unit, tenant_id, shard_id)
+VALUES (@beId, NEWID(), NEWID(), NEWID(), NEWID(), NEWID(), 1);
+
+IF NOT EXISTS (SELECT 1 FROM dbo.CustomEntity WHERE id = @beId)
+    INSERT INTO dbo.CustomEntity (id, custom_name, custom_status) VALUES (@beId, N'Sample custom record', 1);
+
+-- 8) Insert sample SystemUser (ensure BaseEntity row exists for that user id)
+DECLARE @userBeId UNIQUEIDENTIFIER = NEWID();
+INSERT INTO dbo.BaseEntity (id, created_by, modified_by, owner_id, owning_business_unit, tenant_id, shard_id)
+VALUES (@userBeId, NEWID(), NEWID(), NEWID(), NEWID(), NEWID(), 1);
+
+IF NOT EXISTS (SELECT 1 FROM dbo.SystemUser WHERE id = @userBeId)
+    INSERT INTO dbo.SystemUser (id, username, full_name, email) VALUES (@userBeId, N'jsmith', N'John Smith', N'jsmith@example.com');
+
+-- 9) Ensure Role exists and assign user to role
+DECLARE @roleId UNIQUEIDENTIFIER = (SELECT TOP(1) id FROM dbo.Role);
+IF @roleId IS NULL
+BEGIN
+    SET @roleId = NEWID();
+    INSERT INTO dbo.Role (id, name) VALUES (@roleId, N'DefaultRole');
+END;
+
+IF NOT EXISTS (SELECT 1 FROM dbo.SystemUserRole WHERE system_user_id = @userBeId AND role_id = @roleId)
+    INSERT INTO dbo.SystemUserRole (system_user_id, role_id) VALUES (@userBeId, @roleId);
+
+-- 10) Ensure privilege exists and assign to role
+DECLARE @prvId UNIQUEIDENTIFIER = (SELECT TOP(1) id FROM dbo.Privilege WHERE name = N'prvWritecustomentity');
+IF @prvId IS NULL
+BEGIN
+    SET @prvId = NEWID();
+    INSERT INTO dbo.Privilege (id, name, access_level) VALUES (@prvId, N'prvWritecustomentity', 2);
+END;
+
+IF NOT EXISTS (SELECT 1 FROM dbo.RolePrivilege WHERE role_id = @roleId AND privilege_id = @prvId)
+    INSERT INTO dbo.RolePrivilege (role_id, privilege_id) VALUES (@roleId, @prvId);
+
+PRINT N'Prepared indexes, views, custom entity, physical columns, and sample data (idempotent). Review before executing in production.';
+
+
+select * from dbo.role;
+select * from dbo.Privilege;
+select * from OptionSet;
+select * from OptionSetValue;
+
+select * from CustomerTicket;
+
+
+/* Created by GitHub Copilot in SSMS - review carefully before executing */
+-- Create relationship metadata tables (idempotent)
+IF OBJECT_ID(N'dbo.RelationshipMetadata','U') IS NULL
+BEGIN
+    CREATE TABLE dbo.RelationshipMetadata (
+        relationship_id UNIQUEIDENTIFIER NOT NULL PRIMARY KEY DEFAULT NEWID(),
+        relationship_name NVARCHAR(128) NOT NULL UNIQUE,
+        relationship_type NVARCHAR(20) NOT NULL CHECK (relationship_type IN (N'OneToMany',N'ManyToOne',N'ManyToMany',N'OneToOne')),
+        primary_schema SYSNAME NOT NULL DEFAULT N'dbo',
+        primary_entity SYSNAME NOT NULL,
+        primary_attribute SYSNAME NOT NULL,
+        related_schema SYSNAME NOT NULL DEFAULT N'dbo',
+        related_entity SYSNAME NOT NULL,
+        related_attribute SYSNAME NULL,
+        intersect_schema SYSNAME NULL,
+        intersect_entity SYSNAME NULL,
+        cascade_delete BIT NOT NULL DEFAULT 0,
+        is_active BIT NOT NULL DEFAULT 1,
+        created_on DATETIME2 NOT NULL DEFAULT SYSUTCDATETIME(),
+        created_by UNIQUEIDENTIFIER NULL,
+        description NVARCHAR(1000) NULL
+    );
+    CREATE INDEX IX_RelationshipMetadata_Type ON dbo.RelationshipMetadata(relationship_type);
+END;
+
+IF OBJECT_ID(N'dbo.RelationshipColumns','U') IS NULL
+BEGIN
+    CREATE TABLE dbo.RelationshipColumns (
+        relationship_id UNIQUEIDENTIFIER NOT NULL,
+        side CHAR(1) NOT NULL CHECK (side IN (N'P',N'R')),
+        column_name SYSNAME NOT NULL,
+        is_lookup BIT NOT NULL DEFAULT 0,
+        CONSTRAINT PK_RelationshipColumns PRIMARY KEY (relationship_id, side, column_name),
+        CONSTRAINT FK_RelCols_RelMeta FOREIGN KEY (relationship_id) REFERENCES dbo.RelationshipMetadata(relationship_id) ON DELETE CASCADE
+    );
+END;
+
+-- Create management view via dynamic SQL so CREATE/ALTER executes as first statement
+DECLARE @vsql NVARCHAR(MAX) = N'
+CREATE OR ALTER VIEW dbo.vw_RelationshipDefinitions AS
+SELECT relationship_id, relationship_name, relationship_type,
+       primary_schema, primary_entity, primary_attribute,
+       related_schema, related_entity, related_attribute,
+       intersect_schema, intersect_entity, cascade_delete, is_active, created_on, created_by, description
+FROM dbo.RelationshipMetadata;';
+EXEC sp_executesql @vsql;
+
+-- Example metadata rows (idempotent)
+IF NOT EXISTS (SELECT 1 FROM dbo.RelationshipMetadata WHERE relationship_name = N'SystemUser_Role_M2M')
+BEGIN
+    INSERT INTO dbo.RelationshipMetadata(
+        relationship_name, relationship_type, primary_schema, primary_entity, primary_attribute,
+        related_schema, related_entity, related_attribute, intersect_schema, intersect_entity, cascade_delete, description
+    ) VALUES (
+        N'SystemUser_Role_M2M', N'ManyToMany', N'dbo', N'SystemUser', N'id',
+        N'dbo', N'Role', N'id', N'dbo', N'SystemUserRole', 1, N'Many-to-many users <-> roles via SystemUserRole'
+    );
+END;
+
+IF NOT EXISTS (SELECT 1 FROM dbo.RelationshipMetadata WHERE relationship_name = N'Organization_Contact_1toM')
+BEGIN
+    INSERT INTO dbo.RelationshipMetadata(
+        relationship_name, relationship_type, primary_schema, primary_entity, primary_attribute,
+        related_schema, related_entity, related_attribute, cascade_delete, description
+    ) VALUES (
+        N'Organization_Contact_1toM', N'OneToMany', N'dbo', N'Organization', N'id',
+        N'dbo', N'Contact', N'organization_id', 0, N'Organization -> Contact example'
+    );
+END;
+
+-- Optional: add relationship column entries for SystemUser_Role_M2M
+DECLARE @relId UNIQUEIDENTIFIER = (SELECT relationship_id FROM dbo.RelationshipMetadata WHERE relationship_name = N'SystemUser_Role_M2M');
+IF @relId IS NOT NULL
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM dbo.RelationshipColumns WHERE relationship_id = @relId AND side = N'P' AND column_name = N'id')
+        INSERT INTO dbo.RelationshipColumns (relationship_id, side, column_name, is_lookup) VALUES (@relId, N'P', N'id', 1);
+    IF NOT EXISTS (SELECT 1 FROM dbo.RelationshipColumns WHERE relationship_id = @relId AND side = N'R' AND column_name = N'id')
+        INSERT INTO dbo.RelationshipColumns (relationship_id, side, column_name, is_lookup) VALUES (@relId, N'R', N'id', 1);
+END;
+
+
+
+
+/* Created by GitHub Copilot in SSMS - review carefully before executing */
+-- Idempotent: add 1:N Organization -> CustomerTicket using metadata and physical FK
+
+-- 1) Ensure metadata tables exist
+IF OBJECT_ID(N'dbo.RelationshipMetadata','U') IS NULL
+BEGIN
+    CREATE TABLE dbo.RelationshipMetadata (
+        relationship_id UNIQUEIDENTIFIER NOT NULL PRIMARY KEY DEFAULT NEWID(),
+        relationship_name NVARCHAR(128) NOT NULL UNIQUE,
+        relationship_type NVARCHAR(20) NOT NULL CHECK (relationship_type IN (N'OneToMany',N'ManyToOne',N'ManyToMany',N'OneToOne')),
+        primary_schema SYSNAME NOT NULL DEFAULT N'dbo',
+        primary_entity SYSNAME NOT NULL,
+        primary_attribute SYSNAME NOT NULL,
+        related_schema SYSNAME NOT NULL DEFAULT N'dbo',
+        related_entity SYSNAME NOT NULL,
+        related_attribute SYSNAME NULL,
+        intersect_schema SYSNAME NULL,
+        intersect_entity SYSNAME NULL,
+        cascade_delete BIT NOT NULL DEFAULT 0,
+        is_active BIT NOT NULL DEFAULT 1,
+        created_on DATETIME2 NOT NULL DEFAULT SYSUTCDATETIME(),
+        created_by UNIQUEIDENTIFIER NULL,
+        description NVARCHAR(1000) NULL
+    );
+END;
+
+IF OBJECT_ID(N'dbo.RelationshipColumns','U') IS NULL
+BEGIN
+    CREATE TABLE dbo.RelationshipColumns (
+        relationship_id UNIQUEIDENTIFIER NOT NULL,
+        side CHAR(1) NOT NULL CHECK (side IN (N'P',N'R')),
+        column_name SYSNAME NOT NULL,
+        is_lookup BIT NOT NULL DEFAULT 0,
+        CONSTRAINT PK_RelationshipColumns PRIMARY KEY (relationship_id, side, column_name),
+        CONSTRAINT FK_RelCols_RelMeta FOREIGN KEY (relationship_id) REFERENCES dbo.RelationshipMetadata(relationship_id) ON DELETE CASCADE
+    );
+END;
+
+-- 2) Insert metadata for Organization -> CustomerTicket (1:N)
+IF NOT EXISTS (SELECT 1 FROM dbo.RelationshipMetadata WHERE relationship_name = N'Organization_CustomerTicket_1toM')
+BEGIN
+    INSERT INTO dbo.RelationshipMetadata (
+        relationship_name, relationship_type, primary_schema, primary_entity, primary_attribute,
+        related_schema, related_entity, related_attribute, cascade_delete, description
+    ) VALUES (
+        N'Organization_CustomerTicket_1toM', N'OneToMany', N'dbo', N'Organization', N'id',
+        N'dbo', N'CustomerTicket', N'organization_id', 0, N'Organization -> CustomerTicket (1:N)'
+    );
+END;
+
+-- 3) Add column-level metadata entries
+DECLARE @relId UNIQUEIDENTIFIER = (SELECT relationship_id FROM dbo.RelationshipMetadata WHERE relationship_name = N'Organization_CustomerTicket_1toM');
+IF @relId IS NOT NULL
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM dbo.RelationshipColumns WHERE relationship_id = @relId AND side = N'P' AND column_name = N'id')
+        INSERT INTO dbo.RelationshipColumns (relationship_id, side, column_name, is_lookup) VALUES (@relId, N'P', N'id', 1);
+    IF NOT EXISTS (SELECT 1 FROM dbo.RelationshipColumns WHERE relationship_id = @relId AND side = N'R' AND column_name = N'organization_id')
+        INSERT INTO dbo.RelationshipColumns (relationship_id, side, column_name, is_lookup) VALUES (@relId, N'R', N'organization_id', 1);
+END;
+
+-- 4) Add physical lookup column to CustomerTicket if missing
+IF NOT EXISTS (
+    SELECT 1 FROM sys.columns WHERE object_id = OBJECT_ID(N'dbo.CustomerTicket') AND name = N'organization_id'
+)
+BEGIN
+    ALTER TABLE dbo.CustomerTicket ADD organization_id UNIQUEIDENTIFIER NULL;
+END;
+
+-- 5) Create FK constraint using dynamic SQL (idempotent)
+IF EXISTS (SELECT 1 FROM sys.columns WHERE object_id = OBJECT_ID(N'dbo.CustomerTicket') AND name = N'organization_id')
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM sys.foreign_keys fk WHERE fk.name = N'FK_CustomerTicket_Organization' AND fk.parent_object_id = OBJECT_ID(N'dbo.CustomerTicket'))
+    BEGIN
+        DECLARE @fkSql NVARCHAR(MAX) = N'ALTER TABLE dbo.CustomerTicket ADD CONSTRAINT ' + QUOTENAME(N'FK_CustomerTicket_Organization')
+            + N' FOREIGN KEY(' + QUOTENAME(N'organization_id') + N') REFERENCES ' + QUOTENAME(N'dbo') + N'.' + QUOTENAME(N'Organization') + N'(' + QUOTENAME(N'id') + N')';
+        EXEC sp_executesql @fkSql;
+    END;
+END;
+
+-- 6) Return verification rows
+SELECT rm.relationship_id, rm.relationship_name, rm.relationship_type, rm.primary_schema, rm.primary_entity, rm.primary_attribute,
+       rm.related_schema, rm.related_entity, rm.related_attribute, rm.cascade_delete, rm.is_active, rm.description, rm.created_on
+FROM dbo.RelationshipMetadata rm
+WHERE rm.relationship_name = N'Organization_CustomerTicket_1toM';
+
+SELECT rc.relationship_id, rc.side, rc.column_name, rc.is_lookup FROM dbo.RelationshipColumns rc WHERE rc.relationship_id = @relId ORDER BY rc.side, rc.column_name;
+
+SELECT c.name, TYPE_NAME(c.user_type_id) AS data_type, c.is_nullable
+FROM sys.columns c
+WHERE c.object_id = OBJECT_ID(N'dbo.CustomerTicket') AND c.name = N'organization_id';
+
+SELECT fk.name, OBJECT_NAME(fk.parent_object_id) AS referencing_table, OBJECT_NAME(fk.referenced_object_id) AS referenced_table
+FROM sys.foreign_keys fk
+WHERE fk.name = N'FK_CustomerTicket_Organization';
+
+select * from Organization;
+
+select * from OptionSet;
+select * from OptionSetValue;
+
+
+
+
+
+/* Created by GitHub Copilot in SSMS - review carefully before executing */
+-- Hybrid business-rule framework for BluethinkCRM (metadata, evaluator, triggers, queue and sample rules/data)
+-- Review in dev before applying to production.
+
+-- 1) Metadata tables (idempotent)
+/* =========================================================
+   BluethinkCRM – Hybrid Business Rule Engine (FIXED)
+   Safe to run multiple times (idempotent)
+   ========================================================= */
+
+/* =========================================================
+   BluethinkCRM – Hybrid Business Rule Engine (FINAL FIX)
+   ========================================================= */
+
+SET NOCOUNT ON;
+GO
+
+/* =========================================================
+   1) METADATA TABLES
+   ========================================================= */
+
+IF OBJECT_ID(N'dbo.BusinessRuleMetadata','U') IS NULL
+CREATE TABLE dbo.BusinessRuleMetadata (
+    rule_id UNIQUEIDENTIFIER PRIMARY KEY DEFAULT NEWID(),
+    rule_name NVARCHAR(200) NOT NULL,
+    entity_schema SYSNAME NOT NULL DEFAULT N'dbo',
+    entity_name SYSNAME NOT NULL,
+    event_type NVARCHAR(20) NOT NULL CHECK(event_type IN (N'INSERT',N'UPDATE',N'DELETE')),
+    priority INT NOT NULL DEFAULT 100,
+    description NVARCHAR(1000) NULL,
+    is_active BIT NOT NULL DEFAULT 1,
+    created_on DATETIME2 NOT NULL DEFAULT SYSUTCDATETIME(),
+    created_by UNIQUEIDENTIFIER NULL
+);
+
+IF OBJECT_ID(N'dbo.BusinessRuleCondition','U') IS NULL
+CREATE TABLE dbo.BusinessRuleCondition (
+    condition_id UNIQUEIDENTIFIER PRIMARY KEY DEFAULT NEWID(),
+    rule_id UNIQUEIDENTIFIER NOT NULL,
+    seq INT NOT NULL,
+    condition_expression NVARCHAR(MAX) NOT NULL,
+    CONSTRAINT FK_BRC FOREIGN KEY (rule_id)
+        REFERENCES dbo.BusinessRuleMetadata(rule_id) ON DELETE CASCADE
+);
+
+IF OBJECT_ID(N'dbo.BusinessRuleAction','U') IS NULL
+CREATE TABLE dbo.BusinessRuleAction (
+    action_id UNIQUEIDENTIFIER PRIMARY KEY DEFAULT NEWID(),
+    rule_id UNIQUEIDENTIFIER NOT NULL,
+    seq INT NOT NULL,
+    action_type NVARCHAR(50) NOT NULL
+        CHECK (action_type IN (N'BLOCK',N'SETVALUE',N'AUDIT',N'CALLPLUGIN')),
+    action_payload NVARCHAR(MAX) NULL,
+    CONSTRAINT FK_BRA FOREIGN KEY (rule_id)
+        REFERENCES dbo.BusinessRuleMetadata(rule_id) ON DELETE CASCADE
+);
+
+IF OBJECT_ID(N'dbo.BusinessRuleAudit','U') IS NULL
+CREATE TABLE dbo.BusinessRuleAudit (
+    audit_id UNIQUEIDENTIFIER PRIMARY KEY DEFAULT NEWID(),
+    rule_id UNIQUEIDENTIFIER NULL,
+    entity_schema SYSNAME NULL,
+    entity_name SYSNAME NULL,
+    record_id UNIQUEIDENTIFIER NULL,
+    payload NVARCHAR(MAX) NULL,
+    result NVARCHAR(100) NULL,
+    evaluated_on DATETIME2 NOT NULL DEFAULT SYSUTCDATETIME()
+);
+
+IF OBJECT_ID(N'dbo.BusinessRuleQueue','U') IS NULL
+CREATE TABLE dbo.BusinessRuleQueue (
+    queue_id BIGINT IDENTITY PRIMARY KEY,
+    enqueued_on DATETIME2 NOT NULL DEFAULT SYSUTCDATETIME(),
+    entity_schema SYSNAME NOT NULL,
+    entity_name SYSNAME NOT NULL,
+    event_type NVARCHAR(20) NOT NULL,
+    record_id UNIQUEIDENTIFIER NOT NULL,
+    payload NVARCHAR(MAX) NULL,
+    processed_on DATETIME2 NULL,
+    status NVARCHAR(100) NULL
+);
+GO
+
+/* =========================================================
+   2) BUSINESS RULE EVALUATOR
+   ========================================================= */
+
+CREATE OR ALTER PROCEDURE dbo.EvaluateBusinessRulesSync
+(
+    @EntitySchema SYSNAME,
+    @EntityName SYSNAME,
+    @EventType NVARCHAR(20),
+    @RecordId UNIQUEIDENTIFIER
+)
+AS
+BEGIN
+    SET NOCOUNT ON;
+
+    DECLARE @rule_id UNIQUEIDENTIFIER;
+
+    DECLARE rule_cur CURSOR LOCAL FAST_FORWARD FOR
+        SELECT rule_id
+        FROM dbo.BusinessRuleMetadata
+        WHERE entity_schema = @EntitySchema
+          AND entity_name = @EntityName
+          AND event_type = @EventType
+          AND is_active = 1
+        ORDER BY priority, created_on;
+
+    OPEN rule_cur;
+    FETCH NEXT FROM rule_cur INTO @rule_id;
+
+    WHILE @@FETCH_STATUS = 0
+    BEGIN
+        DECLARE @allMatch BIT = 1;
+        DECLARE @cond NVARCHAR(MAX);
+
+        DECLARE cond_cur CURSOR LOCAL FAST_FORWARD FOR
+            SELECT condition_expression
+            FROM dbo.BusinessRuleCondition
+            WHERE rule_id = @rule_id
+            ORDER BY seq;
+
+        OPEN cond_cur;
+        FETCH NEXT FROM cond_cur INTO @cond;
+
+        WHILE @@FETCH_STATUS = 0
+        BEGIN
+            DECLARE @found BIT = 0;
+
+            DECLARE @sql NVARCHAR(MAX) =
+                N'SELECT @found_out = CASE WHEN EXISTS (
+                    SELECT 1 FROM ' + QUOTENAME(@EntitySchema) + N'.' + QUOTENAME(@EntityName) +
+                N' WHERE id = @pk AND (' + @cond + N')) THEN 1 ELSE 0 END';
+
+            EXEC sp_executesql
+                @sql,
+                N'@pk UNIQUEIDENTIFIER, @found_out BIT OUTPUT',
+                @pk = @RecordId,
+                @found_out = @found OUTPUT;
+
+            IF @found = 0
+            BEGIN
+                SET @allMatch = 0;
+                BREAK;
+            END
+
+            FETCH NEXT FROM cond_cur INTO @cond;
+        END
+
+        CLOSE cond_cur; DEALLOCATE cond_cur;
+
+        IF @allMatch = 1
+        BEGIN
+            DECLARE @atype NVARCHAR(50), @payload NVARCHAR(MAX);
+
+            DECLARE act_cur CURSOR LOCAL FAST_FORWARD FOR
+                SELECT action_type, action_payload
+                FROM dbo.BusinessRuleAction
+                WHERE rule_id = @rule_id
+                ORDER BY seq;
+
+            OPEN act_cur;
+            FETCH NEXT FROM act_cur INTO @atype, @payload;
+
+            WHILE @@FETCH_STATUS = 0
+            BEGIN
+                IF @atype = N'BLOCK'
+                BEGIN
+                    DECLARE @msg NVARCHAR(4000) =
+                        ISNULL(@payload, N'Business rule blocked operation');
+                    THROW 51000, @msg, 1;
+                END
+                ELSE IF @atype = N'SETVALUE'
+                BEGIN
+                    DECLARE @col SYSNAME = JSON_VALUE(@payload, '$.column');
+                    DECLARE @val NVARCHAR(MAX) = JSON_VALUE(@payload, '$.value');
+
+                    DECLARE @upd NVARCHAR(MAX) =
+                        N'UPDATE ' + QUOTENAME(@EntitySchema) + N'.' + QUOTENAME(@EntityName) +
+                        N' SET ' + QUOTENAME(@col) + N' = @v WHERE id = @pk';
+
+                    EXEC sp_executesql
+                        @upd,
+                        N'@v NVARCHAR(MAX), @pk UNIQUEIDENTIFIER',
+                        @v = @val,
+                        @pk = @RecordId;
+                END
+
+                FETCH NEXT FROM act_cur INTO @atype, @payload;
+            END
+
+            CLOSE act_cur; DEALLOCATE act_cur;
+        END
+
+        FETCH NEXT FROM rule_cur INTO @rule_id;
+    END
+
+    CLOSE rule_cur; DEALLOCATE rule_cur;
+END;
+GO
+
+/* =========================================================
+   3) FIXED TRIGGERS (NO CASE IN EXEC)
+   ========================================================= */
+
+CREATE OR ALTER TRIGGER dbo.trg_Organization_BusinessRules
+ON dbo.Organization
+AFTER INSERT, UPDATE
+AS
+BEGIN
+    SET NOCOUNT ON;
+
+    DECLARE @id UNIQUEIDENTIFIER;
+    DECLARE @EventType NVARCHAR(20);
+
+    DECLARE cur CURSOR LOCAL FAST_FORWARD FOR
+        SELECT id FROM inserted;
+
+    OPEN cur;
+    FETCH NEXT FROM cur INTO @id;
+
+    WHILE @@FETCH_STATUS = 0
+    BEGIN
+        IF EXISTS (SELECT 1 FROM deleted WHERE id = @id)
+            SET @EventType = N'UPDATE';
+        ELSE
+            SET @EventType = N'INSERT';
+
+        EXEC dbo.EvaluateBusinessRulesSync
+            N'dbo', N'Organization', @EventType, @id;
+
+        FETCH NEXT FROM cur INTO @id;
+    END
+
+    CLOSE cur; DEALLOCATE cur;
+END;
+GO
+
+CREATE OR ALTER TRIGGER dbo.trg_Contact_BusinessRules
+ON dbo.Contact
+AFTER INSERT, UPDATE
+AS
+BEGIN
+    SET NOCOUNT ON;
+
+    DECLARE @id UNIQUEIDENTIFIER;
+    DECLARE @EventType NVARCHAR(20);
+
+    DECLARE cur CURSOR LOCAL FAST_FORWARD FOR
+        SELECT id FROM inserted;
+
+    OPEN cur;
+    FETCH NEXT FROM cur INTO @id;
+
+    WHILE @@FETCH_STATUS = 0
+    BEGIN
+        IF EXISTS (SELECT 1 FROM deleted WHERE id = @id)
+            SET @EventType = N'UPDATE';
+        ELSE
+            SET @EventType = N'INSERT';
+
+        EXEC dbo.EvaluateBusinessRulesSync
+            N'dbo', N'Contact', @EventType, @id;
+
+        FETCH NEXT FROM cur INTO @id;
+    END
+
+    CLOSE cur; DEALLOCATE cur;
+END;
+GO
+
+/* =========================================================
+   4) FIXED SAMPLE CONTACT INSERT
+   ========================================================= */
+
+IF NOT EXISTS (SELECT 1 FROM dbo.Contact WHERE email = N'jane.doe@acme.com')
+BEGIN
+    DECLARE @cid UNIQUEIDENTIFIER = NEWID();
+    DECLARE @tenant UNIQUEIDENTIFIER = NEWID();
+
+    INSERT INTO dbo.BaseEntity
+    (
+        id, created_by, modified_by,
+        owner_id, owning_business_unit,
+        tenant_id, shard_id
+    )
+    VALUES
+    (
+        @cid, NEWID(), NEWID(),
+        NEWID(), NEWID(),
+        @tenant, 1
+    );
+
+    INSERT INTO dbo.Contact
+    (
+        id, tenant_id, first_name, last_name, email
+    )
+    VALUES
+    (
+        @cid, @tenant, N'Jane', N'Doe', N'jane.doe@acme.com'
+    );
+END;
+GO
+
+
+
+

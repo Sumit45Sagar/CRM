@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="UTF-8" />
+  <title>CRM Frontend Test</title>
+</head>
+<body>
+  <h2>CRM Frontend Test</h2>
+
+  <button id="loginBtn">Login</button>
+  <button id="callBtn">Call Secure API</button>
+
+  <pre id="output"></pre>
+
+  <script type="module">
+    import Keycloak from "./keycloak.js";
+
+    const keycloak = new Keycloak({
+      url: "http://localhost:8080",
+      realm: "crm-platform",
+      clientId: "crm-web"
+    });
+
+    document.getElementById("loginBtn").onclick = () => {
+      keycloak.login();
+    };
+
+    document.getElementById("callBtn").onclick = () => {
+      fetch("http://localhost:4000/api/secure", {
+        headers: {
+          Authorization: "Bearer " + keycloak.token
+        }
+      })
+        .then(res => res.json())
+        .then(data => {
+          document.getElementById("output").innerText =
+            JSON.stringify(data, null, 2);
+        });
+    };
+
+    keycloak.init({ onLoad: "check-sso", pkceMethod: "S256" })
+      .then(authenticated => {
+        document.getElementById("output").innerText =
+          authenticated
+            ? "Authenticated as " +
+              keycloak.tokenParsed.preferred_username
+            : "Not authenticated";
+      });
+  </script>
+</body>
+</html>
